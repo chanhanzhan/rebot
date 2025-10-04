@@ -1,0 +1,10 @@
+database:
+  type: sqlite
+  sqlite:
+    path: ./data/database.db
+logger:
+  level: info
+  format: simple
+  # 过滤框架内部日志，只显示用户关心的消息
+  hideInternalLogs: false
+

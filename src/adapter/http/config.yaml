@@ -1,0 +1,256 @@
+# HTTP/WebSocket 适配器配置示例
+# 支持 OneBot v11/v12 协议的正向和反向连接
+
+# ==================== OneBot v11 反向 WebSocket ====================
+# onebot-v11-reverse:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: server  # 服务器模式，等待客户端连接（反向 WS）
+#       server:
+#         host: "0.0.0.0"
+#         port: 8080
+#         cors:
+#           enabled: true
+#           origin: "*"
+#           methods: ["GET", "POST", "OPTIONS"]
+#           headers: ["*"]
+#       websocket:
+#         path: "/onebot/v11/ws"  # WebSocket 路径
+#         pingInterval: 30000      # 心跳间隔（毫秒）
+#         pongTimeout: 10000       # 心跳超时（毫秒）
+#         maxPayload: 104857600    # 最大消息大小（100MB）
+#         compression: false       # 是否启用压缩
+#       timeout: 30000
+#   protocol:
+#     type: onebot-v11
+#     config:
+#       version: v11
+#       botInfo:
+#         selfId: "123456789"     # 机器人 QQ 号
+#         nickname: "MyBot"
+#         platform: "qq"
+#       features:
+#         enableHeartbeat: true
+#         heartbeatInterval: 5000
+#         enableEcho: true
+#         enableRetcode: true
+#       messageSegments:
+#         enableCQ: true           # 启用 CQ 码
+#         enableArrayFormat: false
+
+# ==================== OneBot v11 正向 WebSocket ====================
+# onebot-v11-forward:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: client  # 客户端模式，主动连接服务器（正向 WS）
+#       client:
+#         baseUrl: "ws://localhost:6700"
+#         timeout: 30000
+#         headers:
+#           Authorization: "Bearer your_access_token"  # 可选：访问令牌
+#         # 代理配置（可选）
+#         # proxy:
+#         #   host: "127.0.0.1"
+#         #   port: 7890
+#       websocket:
+#         path: "/"
+#         pingInterval: 30000
+#         pongTimeout: 10000
+#       timeout: 30000
+#       retryAttempts: 10         # 重连尝试次数
+#       retryInterval: 5000       # 重连间隔（毫秒）
+#   protocol:
+#     type: onebot-v11
+#     config:
+#       version: v11
+#       botInfo:
+#         selfId: "123456789"
+#         platform: "qq"
+#       features:
+#         enableHeartbeat: true
+#         heartbeatInterval: 5000
+#         enableEcho: true
+#         enableRetcode: true
+#       messageSegments:
+#         enableCQ: true
+
+# ==================== OneBot v12 反向 WebSocket ====================
+# onebot-v12-reverse:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: server
+#       server:
+#         host: "0.0.0.0"
+#         port: 8081
+#         cors:
+#           enabled: true
+#           origin: "*"
+#           methods: ["GET", "POST", "OPTIONS"]
+#           headers: ["*"]
+#       websocket:
+#         path: "/onebot/v12/ws"
+#         pingInterval: 30000
+#         pongTimeout: 10000
+#       timeout: 30000
+#   protocol:
+#     type: onebot-v12
+#     config:
+#       version: v12
+#       botInfo:
+#         selfId: "123456789"
+#         platform: "qq"          # 平台标识：qq, telegram, discord 等
+#       features:
+#         enableHeartbeat: true
+#         heartbeatInterval: 5000
+#         enableEcho: true
+#         enableRetcode: true
+#       messageSegments:
+#         enableCQ: false          # v12 不使用 CQ 码
+#         enableArrayFormat: true  # v12 使用数组格式
+
+# ==================== OneBot v12 正向 WebSocket ====================
+# onebot-v12-forward:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: client
+#       client:
+#         baseUrl: "ws://localhost:6701"
+#         timeout: 30000
+#         headers:
+#           Authorization: "Bearer your_access_token"
+#       websocket:
+#         path: "/"
+#         pingInterval: 30000
+#         pongTimeout: 10000
+#       timeout: 30000
+#       retryAttempts: 10
+#       retryInterval: 5000
+#   protocol:
+#     type: onebot-v12
+#     config:
+#       version: v12
+#       botInfo:
+#         selfId: "123456789"
+#         platform: "qq"
+#       features:
+#         enableHeartbeat: true
+#         heartbeatInterval: 5000
+#         enableEcho: true
+#       messageSegments:
+#         enableArrayFormat: true
+
+# ==================== OneBot v11 HTTP POST ====================
+# onebot-v11-http:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: server
+#       server:
+#         host: "0.0.0.0"
+#         port: 5700
+#         cors:
+#           enabled: true
+#           origin: "*"
+#           methods: ["GET", "POST"]
+#           headers: ["*"]
+#         middleware:
+#           bodyParser:
+#             json:
+#               limit: "10mb"
+#             urlencoded:
+#               limit: "10mb"
+#               extended: true
+#           compression: true
+#       webhook:
+#         enabled: true
+#         path: "/onebot/v11/event"
+#         secret: "your_webhook_secret"  # 可选：Webhook 签名密钥
+#         verifySignature: true
+#       timeout: 30000
+#   protocol:
+#     type: onebot-v11
+#     config:
+#       version: v11
+#       botInfo:
+#         selfId: "123456789"
+#         platform: "qq"
+#       features:
+#         enableEcho: true
+#         enableRetcode: true
+#       messageSegments:
+#         enableCQ: true
+
+# ==================== HTTP 轮询模式 ====================
+# http-polling:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: client
+#       client:
+#         baseUrl: "http://localhost:5700"
+#         timeout: 30000
+#         headers:
+#           Authorization: "Bearer your_access_token"
+#       polling:
+#         enabled: true
+#         interval: 1000          # 轮询间隔（毫秒）
+#         endpoint: "/get_updates"
+#         method: "GET"
+#       timeout: 30000
+#   protocol:
+#     type: onebot-v11
+#     config:
+#       version: v11
+#       botInfo:
+#         selfId: "123456789"
+
+# ==================== HTTPS/WSS 安全连接 ====================
+# onebot-v11-wss:
+#   type: http
+#   enabled: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: server
+#       server:
+#         host: "0.0.0.0"
+#         port: 8443
+#         https:
+#           enabled: true
+#           cert: "/path/to/cert.pem"
+#           key: "/path/to/key.pem"
+#           ca: "/path/to/ca.pem"  # 可选
+#       websocket:
+#         path: "/onebot/v11/wss"
+#         pingInterval: 30000
+#       timeout: 30000
+#   protocol:
+#     type: onebot-v11
+#     config:
+#       version: v11
+#       botInfo:
+#         selfId: "123456789"
+

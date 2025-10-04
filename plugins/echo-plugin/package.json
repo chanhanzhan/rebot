@@ -1,0 +1,51 @@
+{
+  "name": "@rebot/echo-plugin",
+  "version": "1.0.0",
+  "description": "回声插件，重复用户的输入内容",
+  "main": "main.ts",
+  "type": "module",
+  "author": "Bot Framework Team",
+  "license": "MIT",
+  "keywords": ["bot", "echo", "plugin"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bot-framework/echo-plugin"
+  },
+  "rebot": {
+    "displayName": "Echo Plugin",
+    "category": "utility",
+    "features": [
+      "message-handling",
+      "command-handling",
+      "text-processing"
+    ],
+    "messageMatchers": [
+      {
+        "type": "regex",
+        "pattern": "^/echo\\s+(.+)$",
+        "description": "匹配 /echo 命令"
+      },
+      {
+        "type": "regex",
+        "pattern": "^/repeat\\s+(.+)$",
+        "description": "匹配 /repeat 命令"
+      }
+    ],
+    "adapterFilter": {
+      "include": [],
+      "exclude": []
+    },
+    "permissions": {
+      "required": ["message.read", "message.send"],
+      "optional": ["data.write"]
+    },
+    "config": {
+      "schema": "./config.schema.json"
+    }
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.0.0"
+  }
+}
+

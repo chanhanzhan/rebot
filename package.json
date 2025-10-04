@@ -2,16 +2,12 @@
   "name": "bot-framework",
   "version": "1.0.0",
   "description": "基于适配器的bot机器人框架",
-  "main": "dist/app.js",
+  "main": "app.ts",
   "type": "commonjs",
   "scripts": {
     "build": "tsc",
-    "start": "node dist/app.js",
-    "dev": "ts-node app.ts",
-    "watch": "tsc --watch",
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage"
+    "start": "bun run app.ts",
+    "watch": "tsc --watch"
   },
   "keywords": [
     "bot",
@@ -22,12 +18,23 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "bun": "^1.2.23",
+    "bunx": "^0.1.0",
     "chokidar": "^3.5.3",
+    "http": "^0.0.1-security",
     "ioredis": "^5.6.1",
     "js-yaml": "^4.1.0",
+    "pm2": "^6.0.13",
+    "pm2-dev": "^5.4.1",
+    "pm2-runtime": "^5.4.1",
+    "pnpm": "^10.18.0",
+    "pnpx": "^0.0.1",
     "redis": "^4.6.5",
     "sqlite3": "^5.1.6",
+    "telegram": "^2.26.22",
+    "tsc": "^2.0.4",
     "vm2": "^3.9.19",
+    "w": "^2.3.1",
     "winston": "^3.8.2",
     "ws": "^8.18.3"
   },
@@ -38,7 +45,7 @@
     "@types/ws": "^8.5.10",
     "jest": "^29.5.0",
     "ts-jest": "^29.1.0",
-    "ts-node": "^10.9.1",
-    "typescript": "^5.0.0"
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
   }
 }

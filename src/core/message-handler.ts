@@ -1,1050 +1,688 @@
-import { Message, PermissionLevel } from '../common/types';
-import { PluginManager } from '../plugins/plugin-manager';
-import { Logger } from '../config/log';
-import { FrameworkEventBus } from '../common/event-bus';
-import { ConfigManager } from '../config/config';
-import { DatabaseManager } from '../database/database-manager';
-import * as os from 'os';
+/**
+ * 消息处理系统
+ * 负责消息的路由、处理和分发
+ */
 
-interface MessageStats {
-  totalProcessed: number;
-  totalErrors: number;
+import {
+  Message,
+  MessageType,
+  CommandMessage,
+  TextMessage,
+  MessageHandler as IMessageHandler,
+  Logger,
+  EventBus,
+  AdapterId,
+  PluginId,
+  FrameworkError
+} from './type';
+
+/**
+ * 消息处理器优先级
+ */
+export enum MessageHandlerPriority {
+  HIGHEST = 1000,
+  HIGH = 800,
+  NORMAL = 500,
+  LOW = 200,
+  LOWEST = 100
+}
+
+/**
+ * 消息处理结果
+ */
+export interface MessageHandleResult {
+  success: boolean;
+  handled: boolean;
+  error?: Error;
+  response?: Message;
+  metadata?: Record<string, any>;
+}
+
+/**
+ * 消息处理器接口
+ */
+export interface MessageHandler {
+  /**
+   * 处理器ID
+   */
+  readonly id: string;
+
+  /**
+   * 处理器名称
+   */
+  readonly name: string;
+
+  /**
+   * 处理消息
+   */
+  handle(message: Message): Promise<MessageHandleResult>;
+
+  /**
+   * 检查是否可以处理该消息
+   */
+  canHandle(message: Message): boolean;
+
+  /**
+   * 获取处理器优先级
+   */
+  getPriority(): number;
+
+  /**
+   * 获取支持的消息类型
+   */
+  getSupportedTypes(): MessageType[];
+
+  /**
+   * 是否启用
+   */
+  isEnabled(): boolean;
+
+  /**
+   * 启用/禁用处理器
+   */
+  setEnabled(enabled: boolean): void;
+}
+
+/**
+ * 消息处理统计信息
+ */
+export interface MessageHandlerStats {
+  totalMessages: number;
+  successfulMessages: number;
+  failedMessages: number;
   averageProcessingTime: number;
-  lastProcessedAt: number;
-  peakProcessingTime: number;
-  minProcessingTime: number;
-  successRate: number;
-  commandStats: Map<string, CommandStats>;
-  hourlyStats: Map<string, number>; // 按小时统计
-  userStats: Map<string, UserStats>;
+  lastProcessedAt?: number;
+  handlerCount: number;
+  typeStats: Record<MessageType, number>;
 }
 
-interface CommandStats {
-  command: string;
-  count: number;
-  totalTime: number;
-  averageTime: number;
-  errorCount: number;
-  lastUsed: number;
-}
+/**
+ * 消息处理系统实现
+ */
+export class MessageHandlerSystem implements IMessageHandler {
+  private handlers = new Map<string, MessageHandler>();
+  private typeHandlers = new Map<MessageType, MessageHandler[]>();
+  private commandHandlers = new Map<string, MessageHandler[]>();
+  private logger: Logger;
+  private eventBus?: EventBus;
+  private stats: MessageHandlerStats;
+  private enabled = true;
 
-interface UserStats {
-  userId: string;
-  messageCount: number;
-  commandCount: number;
-  errorCount: number;
-  lastActivity: number;
-  averageResponseTime: number;
-  topCommands: Map<string, number>;
-}
-
-interface RateLimitInfo {
-  count: number;
-  resetTime: number;
-  violations: number;
-  lastViolation: number;
-}
-
-interface MessageQueue {
-  id: string;
-  message: Message;
-  priority: number;
-  timestamp: number;
-  retryCount: number;
-  maxRetries: number;
-  delay: number;
-}
-
-interface ProcessingContext {
-  messageId: string;
-  startTime: number;
-  userId: string;
-  command: string;
-  platform: string;
-  retryCount: number;
-}
-
-interface MessageFilter {
-  enabled: boolean;
-  patterns: RegExp[];
-  whitelist: string[];
-  blacklist: string[];
-  minLength: number;
-  maxLength: number;
-}
-
-interface MessageCache {
-  content: string;
-  result: any;
-  timestamp: number;
-  hitCount: number;
-}
-
-export class MessageHandler {
-  private static instance: MessageHandler;
-  private pluginManager: PluginManager;
-  private eventBus: FrameworkEventBus;
-  private configManager: ConfigManager;
-  private databaseManager: DatabaseManager;
-  
-  // 性能监控
-  private stats: MessageStats = {
-    totalProcessed: 0,
-    totalErrors: 0,
-    averageProcessingTime: 0,
-    lastProcessedAt: 0,
-    peakProcessingTime: 0,
-    minProcessingTime: Infinity,
-    successRate: 100,
-    commandStats: new Map(),
-    hourlyStats: new Map(),
-    userStats: new Map()
-  };
-  
-  // 限流控制
-  private rateLimitMap: Map<string, RateLimitInfo> = new Map();
-  private maxRetries: number = 3;
-  private retryDelay: number = 1000;
-  private enableRateLimit: boolean = true;
-  private rateLimitWindow: number = 60000; // 1分钟
-  private rateLimitMax: number = 30; // 每分钟最多30条消息
-  
-  // 消息队列和并发控制
-  private messageQueue: MessageQueue[] = [];
-  private processingQueue: Map<string, ProcessingContext> = new Map();
-  private maxConcurrentMessages: number = 10;
-  private currentProcessing: number = 0;
-  private queueProcessor: NodeJS.Timeout | null = null;
-  
-  // 消息过滤和缓存
-  private messageFilter: MessageFilter = {
-    enabled: false,
-    patterns: [],
-    whitelist: [],
-    blacklist: [],
-    minLength: 1,
-    maxLength: 10000
-  };
-  private messageCache: Map<string, MessageCache> = new Map();
-  private cacheEnabled: boolean = false;
-  private cacheMaxSize: number = 1000;
-  private cacheTTL: number = 300000; // 5分钟
-  
-  // 性能监控
-  private performanceMonitor: NodeJS.Timeout | null = null;
-  private healthCheckInterval: NodeJS.Timeout | null = null;
-  private statsReportInterval: NodeJS.Timeout | null = null;
-  
-  // 中间件系统
-  private middlewares: Array<{
-    name: string;
-    handler: (message: Message, next: () => Promise<void>) => Promise<void>;
-    priority: number;
-  }> = [];
-
-  private constructor() {
-    this.pluginManager = PluginManager.getInstance();
-    this.eventBus = FrameworkEventBus.getInstance();
-    this.configManager = ConfigManager.getInstance();
-    this.databaseManager = DatabaseManager.getInstance();
-    
-    // 从配置加载设置
-    this.loadConfiguration();
-    
-    // 注册事件监听器
-    this.setupEventListeners();
-    
-    // 启动后台任务
-    this.startBackgroundTasks();
+  constructor(logger: Logger, eventBus?: EventBus) {
+    this.logger = logger.child('message-handler');
+    this.eventBus = eventBus;
+    this.stats = {
+      totalMessages: 0,
+      successfulMessages: 0,
+      failedMessages: 0,
+      averageProcessingTime: 0,
+      handlerCount: 0,
+      typeStats: {} as Record<MessageType, number>
+    };
   }
 
-  public static getInstance(): MessageHandler {
-    if (!MessageHandler.instance) {
-      MessageHandler.instance = new MessageHandler();
+  /**
+   * 处理消息
+   */
+  async handleMessage(message: Message, adapterId: AdapterId): Promise<void> {
+    if (!this.enabled) {
+      this.logger.debug('消息处理系统已禁用，跳过消息处理');
+      return;
     }
-    return MessageHandler.instance;
-  }
 
-  private loadConfiguration(): void {
-    const config = this.configManager.getConfig();
-    if (config.messageHandlers) {
-      this.maxRetries = config.messageHandlers.maxRetries || 3;
-      this.retryDelay = config.messageHandlers.retryDelay || 1000;
-      this.enableRateLimit = config.messageHandlers.enableRateLimit !== false;
-      this.rateLimitWindow = config.messageHandlers.rateLimitWindow || 60000;
-      this.rateLimitMax = config.messageHandlers.rateLimitMax || 30;
-      this.maxConcurrentMessages = config.messageHandlers.maxConcurrentMessages || 10;
-      this.cacheEnabled = config.messageHandlers.cacheEnabled || false;
-      this.cacheMaxSize = config.messageHandlers.cacheMaxSize || 1000;
-      this.cacheTTL = config.messageHandlers.cacheTTL || 300000;
-      
-      // 加载消息过滤配置
-      if (config.messageHandlers?.filter) {
-        this.messageFilter = {
-          ...config.messageHandlers.filter,
-          patterns: config.messageHandlers.filter.patterns.map((p: string) => new RegExp(p))
-        };
-      }
-    }
-  }
+    const startTime = Date.now();
+    this.stats.totalMessages++;
 
-  private setupEventListeners(): void {
-    this.eventBus.on('message', this.handleMessage.bind(this));
-    this.eventBus.on('message_priority', this.handlePriorityMessage.bind(this));
-    this.eventBus.on('message_batch', this.handleBatchMessages.bind(this));
-    this.eventBus.on('clear_message_cache', this.clearMessageCache.bind(this));
-    this.eventBus.on('reload_message_config', this.reloadConfiguration.bind(this));
-  }
-
-  private startBackgroundTasks(): void {
-    // 定期清理限流记录
-    setInterval(() => this.cleanupRateLimit(), 60000);
-    
-    // 定期清理消息缓存
-    if (this.cacheEnabled) {
-      setInterval(() => this.cleanupMessageCache(), 60000);
-    }
-    
-    // 启动队列处理器
-    this.startQueueProcessor();
-    
-    // 启动性能监控
-    this.startPerformanceMonitor();
-    
-    // 启动健康检查
-    this.startHealthCheck();
-    
-    // 启动统计报告
-    this.startStatsReport();
-  }
-
-  private startQueueProcessor(): void {
-    if (this.queueProcessor) return;
-    
-    this.queueProcessor = setInterval(async () => {
-      await this.processMessageQueue();
-    }, 100); // 每100ms处理一次队列
-  }
-
-  private startPerformanceMonitor(): void {
-    if (this.performanceMonitor) return;
-    
-    this.performanceMonitor = setInterval(() => {
-      const memUsage = process.memoryUsage();
-      const cpuUsage = process.cpuUsage();
-      
-      this.eventBus.safeEmit('performance_metrics', {
-        memory: {
-          rss: memUsage.rss,
-          heapUsed: memUsage.heapUsed,
-          heapTotal: memUsage.heapTotal,
-          external: memUsage.external
-        },
-        cpu: cpuUsage,
-        messageHandler: {
-          queueSize: this.messageQueue.length,
-          processing: this.currentProcessing,
-          cacheSize: this.messageCache.size,
-          rateLimitUsers: this.rateLimitMap.size
-        }
+    try {
+      this.logger.debug('开始处理消息', {
+        messageId: message.id,
+        type: message.type,
+        adapterId
       });
-    }, 30000); // 每30秒报告一次
-  }
 
-  private startHealthCheck(): void {
-    if (this.healthCheckInterval) return;
-    
-    this.healthCheckInterval = setInterval(async () => {
-      const health = await this.getHealthStatus();
-      
-      if (health.status !== 'healthy') {
-        Logger.warn('[消息处理器] 健康检查发现问题:', health.issues);
-        this.eventBus.safeEmit('message_handler_health_warning', health);
-      }
-    }, 60000); // 每分钟检查一次
-  }
+      // 发送消息处理开始事件
+      await this.eventBus?.emit('message:processing', {
+        message,
+        adapterId,
+        timestamp: startTime
+      });
 
-  private startStatsReport(): void {
-    if (this.statsReportInterval) return;
-    
-    this.statsReportInterval = setInterval(() => {
-      this.generateStatsReport();
-    }, 300000); // 每5分钟生成一次统计报告
-  }
+      // 获取可用的处理器
+      const availableHandlers = this.getAvailableHandlers(message);
 
-  // 中间件系统
-  public addMiddleware(name: string, handler: (message: Message, next: () => Promise<void>) => Promise<void>, priority: number = 0): void {
-    this.middlewares.push({ name, handler, priority });
-    this.middlewares.sort((a, b) => b.priority - a.priority);
-    Logger.info(`[消息处理器] 已添加中间件: ${name} (优先级: ${priority})`);
-  }
+      if (availableHandlers.length === 0) {
+        this.logger.warn('没有找到可用的消息处理器', {
+          messageId: message.id,
+          type: message.type
+        });
 
-  public removeMiddleware(name: string): void {
-    const index = this.middlewares.findIndex(m => m.name === name);
-    if (index >= 0) {
-      this.middlewares.splice(index, 1);
-      Logger.info(`[消息处理器] 已移除中间件: ${name}`);
-    }
-  }
+        await this.eventBus?.emit('message:no_handler', {
+          message,
+          adapterId
+        });
 
-  private async executeMiddlewares(message: Message): Promise<void> {
-    let index = 0;
-    
-    const next = async (): Promise<void> => {
-      if (index < this.middlewares.length) {
-        const middleware = this.middlewares[index++];
-        await middleware.handler(message, next);
-      }
-    };
-    
-    await next();
-  }
-
-  // 消息处理主流程
-  private handleMessage(message: Message): void {
-    this.queueMessage(message, 0); // 普通优先级
-  }
-
-  private handlePriorityMessage(data: { message: Message; priority: number }): void {
-    this.queueMessage(data.message, data.priority);
-  }
-
-  private handleBatchMessages(data: { messages: Message[]; priority?: number }): void {
-    for (const message of data.messages) {
-      this.queueMessage(message, data.priority || 0);
-    }
-  }
-
-  private queueMessage(message: Message, priority: number = 0): void {
-    // 检查消息过滤
-    if (!this.passMessageFilter(message)) {
-      Logger.debug(`[消息处理器] 消息被过滤器拦截: ${message.content}`);
-      return;
-    }
-    
-    const queueItem: MessageQueue = {
-      id: this.generateMessageId(),
-      message,
-      priority,
-      timestamp: Date.now(),
-      retryCount: 0,
-      maxRetries: this.maxRetries,
-      delay: 0
-    };
-    
-    // 按优先级插入队列
-    const insertIndex = this.messageQueue.findIndex(item => item.priority < priority);
-    if (insertIndex >= 0) {
-      this.messageQueue.splice(insertIndex, 0, queueItem);
-    } else {
-      this.messageQueue.push(queueItem);
-    }
-    
-    Logger.debug(`[消息处理器] 消息已加入队列 (优先级: ${priority}, 队列长度: ${this.messageQueue.length})`);
-  }
-
-  private async processMessageQueue(): Promise<void> {
-    if (this.currentProcessing >= this.maxConcurrentMessages || this.messageQueue.length === 0) {
-      return;
-    }
-    
-    const queueItem = this.messageQueue.shift();
-    if (!queueItem) return;
-    
-    // 检查延迟
-    if (queueItem.delay > 0 && Date.now() < queueItem.timestamp + queueItem.delay) {
-      this.messageQueue.unshift(queueItem); // 放回队列头部
-      return;
-    }
-    
-    this.currentProcessing++;
-    
-    try {
-      await this.processMessageWithRetry(queueItem);
-    } catch (error) {
-      Logger.error(`[消息处理器] 处理队列消息失败:`, error);
-    } finally {
-      this.currentProcessing--;
-    }
-  }
-
-  private async processMessageWithRetry(queueItem: MessageQueue): Promise<void> {
-    const { message } = queueItem;
-    
-    try {
-      // 检查限流
-      if (this.enableRateLimit && !this.checkRateLimit(message.sender.id)) {
-        Logger.warn(`[消息处理器] 用户 ${message.sender.id} 触发限流`);
         return;
       }
 
-      await this.processMessage(message, queueItem.id);
-      
-    } catch (error) {
-      queueItem.retryCount++;
-      
-      if (queueItem.retryCount < queueItem.maxRetries) {
-        // 指数退避重试
-        queueItem.delay = this.retryDelay * Math.pow(2, queueItem.retryCount - 1);
-        queueItem.timestamp = Date.now();
-        
-        Logger.warn(`[消息处理器] 处理失败，${queueItem.delay}ms后重试 (${queueItem.retryCount}/${queueItem.maxRetries}):`, error);
-        
-        // 重新加入队列
-        this.messageQueue.unshift(queueItem);
-      } else {
-        Logger.error(`[消息处理器] 处理失败，已达最大重试次数:`, error);
-        this.updateStats(message.sender.id, '', 0, false);
-        this.eventBus.safeEmit('message_processing_failed', { message, error, queueItem });
-      }
-    }
-  }
+      // 按优先级排序处理器
+      availableHandlers.sort((a, b) => b.getPriority() - a.getPriority());
 
-  // 主要消息处理方法
-  public async processMessage(message: Message, messageId?: string): Promise<void> {
-    const start = Date.now();
-    const id = messageId || this.generateMessageId();
-    
-    try {
-      Logger.info(`[消息处理器] 开始处理消息 [${id}]: ${message.content} (来自: ${message.sender.name})`);
-      
-      // 创建处理上下文
-      const context: ProcessingContext = {
-        messageId: id,
-        startTime: start,
-        userId: message.sender.id,
-        command: '',
-        platform: message.platform,
-        retryCount: 0
-      };
-      
-      this.processingQueue.set(id, context);
-      
-      // 检查缓存
-      if (this.cacheEnabled) {
-        const cached = this.getFromCache(message.content);
-        if (cached) {
-          Logger.debug(`[消息处理器] 命中缓存: ${message.content}`);
-          cached.hitCount++;
-          this.updateStats(message.sender.id, '', Date.now() - start, true);
-          return;
+      let handled = false;
+      const results: MessageHandleResult[] = [];
+
+      // 依次执行处理器
+      for (const handler of availableHandlers) {
+        try {
+          const result = await handler.handle(message);
+          results.push(result);
+
+          if (result.handled) {
+            handled = true;
+            this.logger.debug('消息已被处理', {
+              messageId: message.id,
+              handlerId: handler.id,
+              handlerName: handler.name
+            });
+
+            // 如果有响应消息，发送响应
+            if (result.response) {
+              await this.eventBus?.emit('message:response', {
+                originalMessage: message,
+                responseMessage: result.response,
+                adapterId,
+                handlerId: handler.id
+              });
+            }
+
+            break; // 消息已被处理，停止后续处理器
+          }
+
+        } catch (error) {
+          this.logger.error('消息处理器执行失败', error as Error, {
+            messageId: message.id,
+            handlerId: handler.id,
+            handlerName: handler.name
+          });
+
+          results.push({
+            success: false,
+            handled: false,
+            error: error as Error
+          });
+
+          await this.eventBus?.emit('message:handler_error', {
+            message,
+            adapterId,
+            handlerId: handler.id,
+            error: error as Error
+          });
         }
       }
-      
-      // 执行中间件
-      await this.executeMiddlewares(message);
-      
-      const { command, args } = this.parseMessage(message.content);
-      context.command = command;
-      
-      Logger.debug(`[消息处理器] 解析结果 - 命令: "${command}", 参数: [${args.join(', ')}]`);
-      
-      if (!command) {
-        Logger.debug('[消息处理器] 消息中未找到命令');
-        return;
-      }
 
-      // 获取所有匹配的插件函数
-      const pluginFunctions = this.pluginManager.getPluginFunctions(command);
-      if (!pluginFunctions || pluginFunctions.length === 0) {
-        Logger.debug(`[消息处理器] 未找到命令对应的插件函数: ${command}`);
-        return;
-      }
+      // 更新统计信息
+      const processingTime = Date.now() - startTime;
+      this.updateStats(message.type, processingTime, handled);
 
-      Logger.info(`[消息处理器] 命中插件函数: ${pluginFunctions.map(f => f.name).join(', ')}`);
+      // 发送消息处理完成事件
+      await this.eventBus?.emit('message:processed', {
+        message,
+        adapterId,
+        handled,
+        results,
+        processingTime
+      });
 
-      // 并行执行所有匹配的插件函数
-      const results = await Promise.allSettled(
-        pluginFunctions.map(async (pluginFunction) => {
-          const funcStart = Date.now();
-          try {
-            // 检查适配器兼容性
-            if (pluginFunction.adapters && !pluginFunction.adapters.includes(message.platform)) {
-              Logger.debug(`命令 ${pluginFunction.name} 不支持适配器 ${message.platform}，已跳过`);
-              return;
-            }
+      if (handled) {
+        this.stats.successfulMessages++;
+        this.logger.debug('消息处理完成', {
+          messageId: message.id,
+          processingTime: `${processingTime}ms`
+        });
+      } else {
+        this.logger.warn('消息未被任何处理器处理', {
+          messageId: message.id,
+          handlersCount: availableHandlers.length
+        });
 
-            // 检查权限
-            if (!this.checkPermission(message.sender.permission, pluginFunction.permission)) {
-              Logger.warn(`[消息处理器] 用户 ${message.sender.id} 权限不足 (${message.sender.permission})，无法执行 ${pluginFunction.name} (需要 ${pluginFunction.permission})`);
-              return;
-            }
-
-            Logger.info(`正在执行插件函数: ${pluginFunction.name}`);
-            const result = await pluginFunction.handler(message, args);
-            
-            const funcEnd = Date.now();
-            Logger.debug(`[性能] 插件函数 ${pluginFunction.name} 执行耗时: ${funcEnd - funcStart}ms`);
-            
-            return result;
-          } catch (error) {
-            Logger.error(`插件函数 ${pluginFunction.name} 执行失败:`, error);
-            throw error;
-          }
-        })
-      );
-
-      // 统计执行结果
-      const failed = results.filter(result => result.status === 'rejected');
-      const success = failed.length === 0;
-      
-      if (failed.length > 0) {
-        Logger.warn(`[消息处理器] ${failed.length}/${results.length} 个插件函数执行失败`);
-        failed.forEach((result, index) => {
-          if (result.status === 'rejected') {
-            Logger.error(`插件函数执行失败 [${index}]:`, result.reason);
-          }
+        await this.eventBus?.emit('message:unhandled', {
+          message,
+          adapterId,
+          availableHandlers: availableHandlers.length
         });
       }
-      
-      // 缓存结果
-      if (this.cacheEnabled && success) {
-        this.addToCache(message.content, results);
-      }
-      
-      // 更新统计信息
-      const processingTime = Date.now() - start;
-      this.updateStats(message.sender.id, command, processingTime, success);
-      
-      Logger.info(`[消息处理器] 消息处理完成 [${id}]，耗时: ${processingTime}ms`);
 
     } catch (error) {
-      Logger.error(`处理消息时出错 [${id}]:`, error);
-      this.eventBus.safeEmit('error', error);
-      this.updateStats(message.sender.id, '', Date.now() - start, false);
+      this.stats.failedMessages++;
+      this.logger.error('消息处理失败', error as Error, {
+        messageId: message.id,
+        adapterId
+      });
+
+      await this.eventBus?.emit('message:error', {
+        message,
+        adapterId,
+        error: error as Error
+      });
+
       throw error;
-    } finally {
-      this.processingQueue.delete(id);
     }
   }
 
-  // 统计信息更新
-  private updateStats(userId: string, command: string, processingTime: number, success: boolean): void {
-    const now = Date.now();
-    
-    // 更新总体统计
-    this.stats.totalProcessed++;
-    this.stats.lastProcessedAt = now;
-    
-    if (!success) {
-      this.stats.totalErrors++;
-    }
-    
-    // 更新成功率
-    this.stats.successRate = ((this.stats.totalProcessed - this.stats.totalErrors) / this.stats.totalProcessed) * 100;
-    
-    // 更新处理时间统计
-    if (processingTime > 0) {
-      if (this.stats.totalProcessed === 1) {
-        this.stats.averageProcessingTime = processingTime;
-        this.stats.minProcessingTime = processingTime;
-        this.stats.peakProcessingTime = processingTime;
-      } else {
-        this.stats.averageProcessingTime = 
-          (this.stats.averageProcessingTime * (this.stats.totalProcessed - 1) + processingTime) / this.stats.totalProcessed;
-        this.stats.minProcessingTime = Math.min(this.stats.minProcessingTime, processingTime);
-        this.stats.peakProcessingTime = Math.max(this.stats.peakProcessingTime, processingTime);
+  /**
+   * 注册消息处理器
+   */
+  registerHandler(pluginId: PluginId, handler: (message: Message) => Promise<void>): void {
+    const messageHandler = new PluginMessageHandler(pluginId, handler, this.logger);
+    this.addHandler(messageHandler);
+  }
+
+  /**
+   * 取消注册消息处理器
+   */
+  unregisterHandler(pluginId: PluginId): void {
+    this.removeHandler(pluginId);
+  }
+
+  /**
+   * 注册命令处理器
+   */
+  registerCommandHandler(
+    command: string,
+    pluginId: PluginId,
+    handler: (message: CommandMessage) => Promise<void>
+  ): void {
+    const commandHandler = new PluginCommandHandler(command, pluginId, handler, this.logger);
+    this.addHandler(commandHandler);
+  }
+
+  /**
+   * 取消注册命令处理器
+   */
+  unregisterCommandHandler(command: string, pluginId: PluginId): void {
+    const handlerId = `command:${command}:${pluginId}`;
+    this.removeHandler(handlerId);
+  }
+
+  /**
+   * 添加处理器
+   */
+  addHandler(handler: MessageHandler): void {
+    this.handlers.set(handler.id, handler);
+
+    // 按类型索引处理器
+    for (const type of handler.getSupportedTypes()) {
+      if (!this.typeHandlers.has(type)) {
+        this.typeHandlers.set(type, []);
       }
+      this.typeHandlers.get(type)!.push(handler);
     }
-    
-    // 更新命令统计
-    if (command) {
-      this.updateCommandStats(command, processingTime, success);
-    }
-    
-    // 更新用户统计
-    this.updateUserStats(userId, command, processingTime, success);
-    
-    // 更新小时统计
-    this.updateHourlyStats();
-  }
 
-  private updateCommandStats(command: string, processingTime: number, success: boolean): void {
-    let commandStats = this.stats.commandStats.get(command);
-    
-    if (!commandStats) {
-      commandStats = {
-        command,
-        count: 0,
-        totalTime: 0,
-        averageTime: 0,
-        errorCount: 0,
-        lastUsed: 0
-      };
-      this.stats.commandStats.set(command, commandStats);
-    }
-    
-    commandStats.count++;
-    commandStats.totalTime += processingTime;
-    commandStats.averageTime = commandStats.totalTime / commandStats.count;
-    commandStats.lastUsed = Date.now();
-    
-    if (!success) {
-      commandStats.errorCount++;
-    }
-  }
-
-  private updateUserStats(userId: string, command: string, processingTime: number, success: boolean): void {
-    let userStats = this.stats.userStats.get(userId);
-    
-    if (!userStats) {
-      userStats = {
-        userId,
-        messageCount: 0,
-        commandCount: 0,
-        errorCount: 0,
-        lastActivity: 0,
-        averageResponseTime: 0,
-        topCommands: new Map()
-      };
-      this.stats.userStats.set(userId, userStats);
-    }
-    
-    userStats.messageCount++;
-    userStats.lastActivity = Date.now();
-    
-    if (command) {
-      userStats.commandCount++;
-      const commandCount = userStats.topCommands.get(command) || 0;
-      userStats.topCommands.set(command, commandCount + 1);
-    }
-    
-    if (!success) {
-      userStats.errorCount++;
-    }
-    
-    // 更新平均响应时间
-    if (userStats.messageCount === 1) {
-      userStats.averageResponseTime = processingTime;
-    } else {
-      userStats.averageResponseTime = 
-        (userStats.averageResponseTime * (userStats.messageCount - 1) + processingTime) / userStats.messageCount;
-    }
-  }
-
-  private updateHourlyStats(): void {
-    const hour = new Date().getHours().toString().padStart(2, '0');
-    const current = this.stats.hourlyStats.get(hour) || 0;
-    this.stats.hourlyStats.set(hour, current + 1);
-  }
-
-  // 限流检查
-  private checkRateLimit(userId: string): boolean {
-    const now = Date.now();
-    const userLimit = this.rateLimitMap.get(userId);
-    
-    if (!userLimit || now > userLimit.resetTime) {
-      // 重置或创建新的限流记录
-      this.rateLimitMap.set(userId, {
-        count: 1,
-        resetTime: now + this.rateLimitWindow,
-        violations: userLimit?.violations || 0,
-        lastViolation: userLimit?.lastViolation || 0
-      });
-      return true;
-    }
-    
-    if (userLimit.count >= this.rateLimitMax) {
-      userLimit.violations++;
-      userLimit.lastViolation = now;
-      
-      // 记录违规行为
-      this.eventBus.safeEmit('rate_limit_violation', {
-        userId,
-        violations: userLimit.violations,
-        timestamp: now
-      });
-      
-      return false;
-    }
-    
-    userLimit.count++;
-    return true;
-  }
-
-  private cleanupRateLimit(): void {
-    const now = Date.now();
-    for (const [userId, limit] of this.rateLimitMap.entries()) {
-      if (now > limit.resetTime) {
-        this.rateLimitMap.delete(userId);
+    // 如果是命令处理器，按命令索引
+    if (handler instanceof PluginCommandHandler) {
+      const command = handler.getCommand();
+      if (!this.commandHandlers.has(command)) {
+        this.commandHandlers.set(command, []);
       }
+      this.commandHandlers.get(command)!.push(handler);
     }
-  }
 
-  // 消息过滤
-  private passMessageFilter(message: Message): boolean {
-    if (!this.messageFilter.enabled) return true;
-    
-    const content = message.content;
-    
-    // 检查长度
-    if (content.length < this.messageFilter.minLength || content.length > this.messageFilter.maxLength) {
-      return false;
-    }
-    
-    // 检查黑名单
-    if (this.messageFilter.blacklist.some(word => content.includes(word))) {
-      return false;
-    }
-    
-    // 检查白名单（如果有）
-    if (this.messageFilter.whitelist.length > 0 && 
-        !this.messageFilter.whitelist.some(word => content.includes(word))) {
-      return false;
-    }
-    
-    // 检查正则表达式模式
-    if (this.messageFilter.patterns.some(pattern => pattern.test(content))) {
-      return false;
-    }
-    
-    return true;
-  }
+    this.stats.handlerCount = this.handlers.size;
 
-  // 消息缓存
-  private getFromCache(content: string): MessageCache | null {
-    const cached = this.messageCache.get(content);
-    
-    if (cached && Date.now() - cached.timestamp < this.cacheTTL) {
-      return cached;
-    }
-    
-    if (cached) {
-      this.messageCache.delete(content);
-    }
-    
-    return null;
-  }
+    this.logger.info('消息处理器已注册', {
+      handlerId: handler.id,
+      handlerName: handler.name,
+      supportedTypes: handler.getSupportedTypes()
+    });
 
-  private addToCache(content: string, result: any): void {
-    if (this.messageCache.size >= this.cacheMaxSize) {
-      // 删除最旧的缓存项
-      const oldestKey = Array.from(this.messageCache.keys())[0];
-      this.messageCache.delete(oldestKey);
-    }
-    
-    this.messageCache.set(content, {
-      content,
-      result,
-      timestamp: Date.now(),
-      hitCount: 0
+    this.eventBus?.emit('handler:registered', {
+      handlerId: handler.id,
+      handlerName: handler.name,
+      supportedTypes: handler.getSupportedTypes()
     });
   }
 
-  private cleanupMessageCache(): void {
-    const now = Date.now();
-    for (const [key, cache] of this.messageCache.entries()) {
-      if (now - cache.timestamp > this.cacheTTL) {
-        this.messageCache.delete(key);
+  /**
+   * 移除处理器
+   */
+  removeHandler(handlerId: string): void {
+    const handler = this.handlers.get(handlerId);
+    if (!handler) {
+      this.logger.warn('尝试移除不存在的处理器', { handlerId });
+      return;
+    }
+
+    // 从主索引移除
+    this.handlers.delete(handlerId);
+
+    // 从类型索引移除
+    for (const type of handler.getSupportedTypes()) {
+      const typeHandlers = this.typeHandlers.get(type);
+      if (typeHandlers) {
+        const index = typeHandlers.indexOf(handler);
+        if (index > -1) {
+          typeHandlers.splice(index, 1);
+        }
+        if (typeHandlers.length === 0) {
+          this.typeHandlers.delete(type);
+        }
       }
     }
-  }
 
-  private clearMessageCache(): void {
-    this.messageCache.clear();
-    Logger.info('[消息处理器] 消息缓存已清空');
-  }
-
-  // 工具方法
-  private parseMessage(content: string): { command: string; args: string[] } {
-    const trimmed = content.trim();
-    const parts = trimmed.split(/\s+/);
-    const command = parts[0] || '';
-    const args = parts.slice(1);
-    return { command, args };
-  }
-
-  private checkPermission(userPermission: PermissionLevel, requiredPermission: PermissionLevel): boolean {
-    return userPermission >= requiredPermission;
-  }
-
-  private generateMessageId(): string {
-    return `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-  }
-
-  private reloadConfiguration(): void {
-    this.loadConfiguration();
-    Logger.info('[消息处理器] 配置已重新加载');
-  }
-
-  // 健康检查
-  public async getHealthStatus(): Promise<{
-    status: 'healthy' | 'warning' | 'error';
-    issues: string[];
-    metrics: any;
-  }> {
-    const issues: string[] = [];
-    let status: 'healthy' | 'warning' | 'error' = 'healthy';
-    
-    // 检查队列长度
-    if (this.messageQueue.length > 100) {
-      status = 'warning';
-      issues.push(`消息队列过长: ${this.messageQueue.length}`);
-    }
-    
-    if (this.messageQueue.length > 500) {
-      status = 'error';
-      issues.push(`消息队列严重积压: ${this.messageQueue.length}`);
-    }
-    
-    // 检查处理中的消息数量
-    if (this.currentProcessing >= this.maxConcurrentMessages) {
-      status = status === 'error' ? 'error' : 'warning';
-      issues.push(`并发处理数已达上限: ${this.currentProcessing}/${this.maxConcurrentMessages}`);
-    }
-    
-    // 检查错误率
-    if (this.stats.successRate < 90) {
-      status = 'error';
-      issues.push(`成功率过低: ${this.stats.successRate.toFixed(1)}%`);
-    } else if (this.stats.successRate < 95) {
-      status = status === 'error' ? 'error' : 'warning';
-      issues.push(`成功率较低: ${this.stats.successRate.toFixed(1)}%`);
-    }
-    
-    // 检查内存使用
-    const memUsage = process.memoryUsage();
-    const memUsageMB = memUsage.heapUsed / 1024 / 1024;
-    
-    if (memUsageMB > 500) {
-      status = 'error';
-      issues.push(`内存使用过高: ${memUsageMB.toFixed(1)}MB`);
-    } else if (memUsageMB > 200) {
-      status = status === 'error' ? 'error' : 'warning';
-      issues.push(`内存使用较高: ${memUsageMB.toFixed(1)}MB`);
-    }
-    
-    return {
-      status,
-      issues,
-      metrics: {
-        queueLength: this.messageQueue.length,
-        processing: this.currentProcessing,
-        successRate: this.stats.successRate,
-        memoryUsage: memUsageMB,
-        cacheSize: this.messageCache.size,
-        rateLimitUsers: this.rateLimitMap.size
+    // 从命令索引移除
+    if (handler instanceof PluginCommandHandler) {
+      const command = handler.getCommand();
+      const commandHandlers = this.commandHandlers.get(command);
+      if (commandHandlers) {
+        const index = commandHandlers.indexOf(handler);
+        if (index > -1) {
+          commandHandlers.splice(index, 1);
+        }
+        if (commandHandlers.length === 0) {
+          this.commandHandlers.delete(command);
+        }
       }
-    };
-  }
-
-  // 统计报告
-  private generateStatsReport(): void {
-    const report = {
-      timestamp: Date.now(),
-      totalProcessed: this.stats.totalProcessed,
-      totalErrors: this.stats.totalErrors,
-      successRate: this.stats.successRate,
-      averageProcessingTime: this.stats.averageProcessingTime,
-      peakProcessingTime: this.stats.peakProcessingTime,
-      minProcessingTime: this.stats.minProcessingTime === Infinity ? 0 : this.stats.minProcessingTime,
-      topCommands: Array.from(this.stats.commandStats.entries())
-        .sort((a, b) => b[1].count - a[1].count)
-        .slice(0, 10)
-        .map(([command, stats]) => ({ command, count: stats.count, averageTime: stats.averageTime })),
-      activeUsers: this.stats.userStats.size,
-      queueLength: this.messageQueue.length,
-      cacheHitRate: this.calculateCacheHitRate(),
-      hourlyDistribution: Object.fromEntries(this.stats.hourlyStats)
-    };
-    
-    this.eventBus.safeEmit('message_handler_stats_report', report);
-    Logger.info('[消息处理器] 统计报告已生成');
-  }
-
-  private calculateCacheHitRate(): number {
-    if (!this.cacheEnabled || this.messageCache.size === 0) return 0;
-    
-    const totalHits = Array.from(this.messageCache.values()).reduce((sum, cache) => sum + cache.hitCount, 0);
-    const totalRequests = this.stats.totalProcessed;
-    
-    return totalRequests > 0 ? (totalHits / totalRequests) * 100 : 0;
-  }
-
-  // 公共API
-  public getStats(): MessageStats {
-    return {
-      ...this.stats,
-      commandStats: new Map(this.stats.commandStats),
-      hourlyStats: new Map(this.stats.hourlyStats),
-      userStats: new Map(this.stats.userStats)
-    };
-  }
-
-  public getDetailedStats(): any {
-    return {
-      basic: this.getStats(),
-      queue: {
-        length: this.messageQueue.length,
-        processing: this.currentProcessing,
-        maxConcurrent: this.maxConcurrentMessages
-      },
-      cache: {
-        enabled: this.cacheEnabled,
-        size: this.messageCache.size,
-        maxSize: this.cacheMaxSize,
-        hitRate: this.calculateCacheHitRate()
-      },
-      rateLimit: {
-        enabled: this.enableRateLimit,
-        activeUsers: this.rateLimitMap.size,
-        window: this.rateLimitWindow,
-        max: this.rateLimitMax
-      },
-      filter: this.messageFilter
-    };
-  }
-
-  public getRateLimitStatus(userId?: string): any {
-    if (userId) {
-      const limit = this.rateLimitMap.get(userId);
-      return limit ? {
-        count: limit.count,
-        remaining: Math.max(0, this.rateLimitMax - limit.count),
-        resetTime: limit.resetTime,
-        resetIn: Math.max(0, limit.resetTime - Date.now()),
-        violations: limit.violations,
-        lastViolation: limit.lastViolation
-      } : null;
     }
-    
-    return {
-      totalUsers: this.rateLimitMap.size,
-      windowMs: this.rateLimitWindow,
-      maxRequests: this.rateLimitMax,
-      enabled: this.enableRateLimit
-    };
+
+    this.stats.handlerCount = this.handlers.size;
+
+    this.logger.info('消息处理器已移除', {
+      handlerId: handler.id,
+      handlerName: handler.name
+    });
+
+    this.eventBus?.emit('handler:unregistered', {
+      handlerId: handler.id,
+      handlerName: handler.name
+    });
   }
 
-  public getQueueStatus(): any {
-    return {
-      length: this.messageQueue.length,
-      processing: this.currentProcessing,
-      maxConcurrent: this.maxConcurrentMessages,
-      items: this.messageQueue.slice(0, 10).map(item => ({
-        id: item.id,
-        priority: item.priority,
-        timestamp: item.timestamp,
-        retryCount: item.retryCount,
-        command: this.parseMessage(item.message.content).command
-      }))
-    };
-  }
+  /**
+   * 获取可用的处理器
+   */
+  private getAvailableHandlers(message: Message): MessageHandler[] {
+    const handlers: MessageHandler[] = [];
 
-  public getCacheStatus(): any {
-    return {
-      enabled: this.cacheEnabled,
-      size: this.messageCache.size,
-      maxSize: this.cacheMaxSize,
-      hitRate: this.calculateCacheHitRate(),
-      items: Array.from(this.messageCache.entries()).slice(0, 10).map(([key, cache]) => ({
-        content: key.substring(0, 50),
-        timestamp: cache.timestamp,
-        hitCount: cache.hitCount
-      }))
-    };
-  }
+    // 获取类型匹配的处理器
+    const typeHandlers = this.typeHandlers.get(message.type) || [];
+    handlers.push(...typeHandlers);
 
-  // 配置管理
-  public resetRateLimit(userId: string): void {
-    this.rateLimitMap.delete(userId);
-    Logger.info(`[消息处理器] 已重置用户 ${userId} 的限流状态`);
-  }
-
-  public setRateLimitConfig(config: {
-    enabled?: boolean;
-    windowMs?: number;
-    maxRequests?: number;
-  }): void {
-    if (config.enabled !== undefined) this.enableRateLimit = config.enabled;
-    if (config.windowMs !== undefined) this.rateLimitWindow = config.windowMs;
-    if (config.maxRequests !== undefined) this.rateLimitMax = config.maxRequests;
-    
-    Logger.info('[消息处理器] 限流配置已更新:', config);
-  }
-
-  public setMaxConcurrentMessages(max: number): void {
-    this.maxConcurrentMessages = Math.max(1, max);
-    Logger.info(`[消息处理器] 最大并发数设置为: ${this.maxConcurrentMessages}`);
-  }
-
-  public setCacheConfig(config: {
-    enabled?: boolean;
-    maxSize?: number;
-    ttl?: number;
-  }): void {
-    if (config.enabled !== undefined) this.cacheEnabled = config.enabled;
-    if (config.maxSize !== undefined) this.cacheMaxSize = config.maxSize;
-    if (config.ttl !== undefined) this.cacheTTL = config.ttl;
-    
-    if (!this.cacheEnabled) {
-      this.clearMessageCache();
+    // 如果是命令消息，获取命令匹配的处理器
+    if (message.type === MessageType.COMMAND) {
+      const commandMessage = message as CommandMessage;
+      const commandHandlers = this.commandHandlers.get(commandMessage.command) || [];
+      handlers.push(...commandHandlers);
     }
-    
-    Logger.info('[消息处理器] 缓存配置已更新:', config);
+
+    // 过滤出启用且可以处理该消息的处理器
+    return handlers.filter(handler =>
+      handler.isEnabled() && handler.canHandle(message)
+    );
   }
 
-  public setMessageFilter(filter: Partial<MessageFilter>): void {
-    this.messageFilter = { ...this.messageFilter, ...filter };
-    
-    if (filter.patterns) {
-      this.messageFilter.patterns = filter.patterns.map(p => new RegExp(p));
+  /**
+   * 更新统计信息
+   */
+  private updateStats(messageType: MessageType, processingTime: number, handled: boolean): void {
+    // 更新类型统计
+    if (!this.stats.typeStats[messageType]) {
+      this.stats.typeStats[messageType] = 0;
     }
-    
-    Logger.info('[消息处理器] 消息过滤器已更新:', filter);
+    this.stats.typeStats[messageType]++;
+
+    // 更新平均处理时间
+    const totalTime = this.stats.averageProcessingTime * (this.stats.totalMessages - 1) + processingTime;
+    this.stats.averageProcessingTime = totalTime / this.stats.totalMessages;
+
+    // 更新最后处理时间
+    this.stats.lastProcessedAt = Date.now();
   }
 
-  public resetStats(): void {
+  /**
+   * 获取统计信息
+   */
+  getStats(): MessageHandlerStats {
+    return { ...this.stats };
+  }
+
+  /**
+   * 重置统计信息
+   */
+  resetStats(): void {
     this.stats = {
-      totalProcessed: 0,
-      totalErrors: 0,
+      totalMessages: 0,
+      successfulMessages: 0,
+      failedMessages: 0,
       averageProcessingTime: 0,
-      lastProcessedAt: 0,
-      peakProcessingTime: 0,
-      minProcessingTime: Infinity,
-      successRate: 100,
-      commandStats: new Map(),
-      hourlyStats: new Map(),
-      userStats: new Map()
+      handlerCount: this.handlers.size,
+      typeStats: {} as Record<MessageType, number>
     };
-    Logger.info('[消息处理器] 统计信息已重置');
+
+    this.logger.info('消息处理统计信息已重置');
   }
 
-  public clearQueue(): void {
-    this.messageQueue = [];
-    Logger.info('[消息处理器] 消息队列已清空');
+  /**
+   * 启用/禁用消息处理系统
+   */
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    this.logger.info(`消息处理系统已${enabled ? '启用' : '禁用'}`);
   }
 
-  // 清理资源
-  public destroy(): void {
-    // 停止所有定时器
-    if (this.queueProcessor) {
-      clearInterval(this.queueProcessor);
-      this.queueProcessor = null;
-    }
-    
-    if (this.performanceMonitor) {
-      clearInterval(this.performanceMonitor);
-      this.performanceMonitor = null;
-    }
-    
-    if (this.healthCheckInterval) {
-      clearInterval(this.healthCheckInterval);
-      this.healthCheckInterval = null;
-    }
-    
-    if (this.statsReportInterval) {
-      clearInterval(this.statsReportInterval);
-      this.statsReportInterval = null;
-    }
-    
-    // 清理数据
-    this.messageQueue = [];
-    this.processingQueue.clear();
-    this.messageCache.clear();
-    this.rateLimitMap.clear();
-    this.middlewares = [];
-    
-    Logger.info('[消息处理器] 已清理所有资源');
+  /**
+   * 检查是否启用
+   */
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  /**
+   * 获取所有处理器
+   */
+  getAllHandlers(): MessageHandler[] {
+    return Array.from(this.handlers.values());
+  }
+
+  /**
+   * 获取处理器
+   */
+  getHandler(handlerId: string): MessageHandler | undefined {
+    return this.handlers.get(handlerId);
+  }
+
+  /**
+   * 清除所有处理器
+   */
+  clearAllHandlers(): void {
+    this.handlers.clear();
+    this.typeHandlers.clear();
+    this.commandHandlers.clear();
+    this.stats.handlerCount = 0;
+
+    this.logger.info('所有消息处理器已清除');
+    this.eventBus?.emit('handlers:cleared', {});
   }
 }
+
+/**
+ * 抽象消息处理器基类
+ */
+export abstract class AbstractMessageHandler implements MessageHandler {
+  public readonly id: string;
+  public readonly name: string;
+  protected priority: number;
+  protected enabled = true;
+  protected logger: Logger;
+
+  constructor(id: string, name: string, priority: number, logger: Logger) {
+    this.id = id;
+    this.name = name;
+    this.priority = priority;
+    this.logger = logger.child(`handler:${id}`);
+  }
+
+  abstract handle(message: Message): Promise<MessageHandleResult>;
+  abstract canHandle(message: Message): boolean;
+  abstract getSupportedTypes(): MessageType[];
+
+  getPriority(): number {
+    return this.priority;
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    this.logger.info(`处理器已${enabled ? '启用' : '禁用'}`);
+  }
+}
+
+/**
+ * 插件消息处理器
+ */
+export class PluginMessageHandler extends AbstractMessageHandler {
+  private pluginId: PluginId;
+  private handleFunction: (message: Message) => Promise<void>;
+
+  constructor(
+    pluginId: PluginId,
+    handleFunction: (message: Message) => Promise<void>,
+    logger: Logger,
+    priority = MessageHandlerPriority.NORMAL
+  ) {
+    super(`plugin:${pluginId}`, `Plugin Handler (${pluginId})`, priority, logger);
+    this.pluginId = pluginId;
+    this.handleFunction = handleFunction;
+  }
+
+  async handle(message: Message): Promise<MessageHandleResult> {
+    try {
+      await this.handleFunction(message);
+      return {
+        success: true,
+        handled: true
+      };
+    } catch (error) {
+      return {
+        success: false,
+        handled: false,
+        error: error as Error
+      };
+    }
+  }
+
+  canHandle(message: Message): boolean {
+    return true; // 插件处理器可以处理所有消息
+  }
+
+  getSupportedTypes(): MessageType[] {
+    return Object.values(MessageType); // 支持所有消息类型
+  }
+
+  getPluginId(): PluginId {
+    return this.pluginId;
+  }
+}
+
+/**
+ * 插件命令处理器
+ */
+export class PluginCommandHandler extends AbstractMessageHandler {
+  private command: string;
+  private pluginId: PluginId;
+  private handleFunction: (message: CommandMessage) => Promise<void>;
+
+  constructor(
+    command: string,
+    pluginId: PluginId,
+    handleFunction: (message: CommandMessage) => Promise<void>,
+    logger: Logger,
+    priority = MessageHandlerPriority.HIGH
+  ) {
+    super(
+      `command:${command}:${pluginId}`,
+      `Command Handler (${command} - ${pluginId})`,
+      priority,
+      logger
+    );
+    this.command = command;
+    this.pluginId = pluginId;
+    this.handleFunction = handleFunction;
+  }
+
+  async handle(message: Message): Promise<MessageHandleResult> {
+    if (message.type !== MessageType.COMMAND) {
+      return {
+        success: false,
+        handled: false,
+        error: new Error('不是命令消息')
+      };
+    }
+
+    const commandMessage = message as CommandMessage;
+    if (commandMessage.command !== this.command) {
+      return {
+        success: false,
+        handled: false,
+        error: new Error('命令不匹配')
+      };
+    }
+
+    try {
+      await this.handleFunction(commandMessage);
+      return {
+        success: true,
+        handled: true
+      };
+    } catch (error) {
+      return {
+        success: false,
+        handled: false,
+        error: error as Error
+      };
+    }
+  }
+
+  canHandle(message: Message): boolean {
+    return message.type === MessageType.COMMAND &&
+           (message as CommandMessage).command === this.command;
+  }
+
+  getSupportedTypes(): MessageType[] {
+    return [MessageType.COMMAND];
+  }
+
+  getCommand(): string {
+    return this.command;
+  }
+
+  getPluginId(): PluginId {
+    return this.pluginId;
+  }
+}
+
+// 全局消息处理系统实例
+let globalMessageHandler: MessageHandlerSystem | null = null;
+
+/**
+ * 初始化消息处理系统
+ */
+export function initializeMessageHandler(logger: Logger, eventBus?: EventBus): MessageHandlerSystem {
+  if (!globalMessageHandler) {
+    globalMessageHandler = new MessageHandlerSystem(logger, eventBus);
+  }
+  return globalMessageHandler;
+}
+
+/**
+ * 获取全局消息处理系统
+ */
+export function getMessageHandler(): MessageHandlerSystem {
+  if (!globalMessageHandler) {
+    throw new Error('消息处理系统未初始化');
+  }
+  return globalMessageHandler;
+}
+
+export default MessageHandlerSystem;

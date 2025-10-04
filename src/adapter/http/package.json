@@ -1,0 +1,45 @@
+{
+  "name": "@rebot/adapter-http",
+  "version": "1.0.0",
+  "description": "Universal HTTP/WebSocket Adapter with OneBot Protocol Support",
+  "main": "main.ts",
+  "type": "module",
+  "private": true,
+  "adapter": {
+    "type": "http",
+    "name": "HTTP/WebSocket Adapter",
+    "version": "1.0.0",
+    "description": "通用 HTTP/WebSocket 适配器，支持 OneBot v11/v12 协议",
+    "protocols": [
+      "onebot-v11",
+      "onebot-v12",
+      "json"
+    ],
+    "features": [
+      "HTTP 服务器模式",
+      "HTTP 客户端模式",
+      "WebSocket 服务器模式（反向连接）",
+      "WebSocket 客户端模式（正向连接）",
+      "OneBot v11 协议支持",
+      "OneBot v12 协议支持",
+      "HTTP Webhook",
+      "HTTP 轮询",
+      "自动重连",
+      "心跳检测",
+      "CORS 支持",
+      "HTTPS/WSS 支持",
+      "访问令牌验证",
+      "代理支持"
+    ],
+    "author": "Bot Framework Team",
+    "license": "MIT"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5"
+  }
+}

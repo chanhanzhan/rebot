@@ -14,7 +14,7 @@ adapters:
     enableColors: true
   
   qq:
-    enabled: false
+    enabled: false  # QQ适配器未实现
     uin: 0  # QQ号
     password: ""  # 密码（可选，支持扫码登录）
     platform: 5  # 登录设备类型 (1:Android手机 2:aPad 3:Android手表 4:MacOS 5:iPad)
@@ -28,7 +28,7 @@ adapters:
     logLevel: "info"             # 日志级别
   
   telegram:
-    enabled: true
+    enabled: false  # 临时禁用 telegram 适配器
     token: "7529395668:AAGa5-US-bQ0CnWBs4UO0TUeuKzgt3W426A"  # Bot Token
     allowedUsers: [6812891612]  # 允许的用户ID列表
     adminUsers: [6812891612]    # 管理员用户ID列表
@@ -41,7 +41,7 @@ adapters:
       port: 3443      # Webhook端口
 
   http:
-    enabled: true
+    enabled: false  # 临时禁用 http 适配器
     port: 5431
     host: "0.0.0.0"
     apiKey: ""        # API密钥（可选）
@@ -82,7 +82,7 @@ adapters:
     
 
 database:
-  type: redis
+  type: sqlite
   sqlite:
     path: "./data/bot.db"
   redis:
@@ -95,15 +95,6 @@ plugins:
   directory: "./plugins"
   autoLoad: true
   hotReload: true
-
-  plugin_routes:
-    enabled: true
-    base_path: "/plugins"  # 插件路由基础路径
-
-  # 其他配置
-  post_message_format: "string"  # 消息格式：string 或 array
-  enable_cors: true              # 启用CORS
-  cors_origin: "*"               # CORS允许的源，可以是字符串或数组
 
 logging:
   level: info

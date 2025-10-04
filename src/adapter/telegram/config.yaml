@@ -1,0 +1,171 @@
+# Telegram 适配器配置示例
+
+# ==================== Telegram Bot API - Long Polling ====================
+# telegram-bot-polling:
+#   type: telegram
+#   enabled: true
+#   telegram:
+#     mode: bot_api
+#     botApi:
+#       token: "your_bot_token"           # 从 @BotFather 获取
+#       apiUrl: "https://api.telegram.org"  # 可选：自定义 API 地址
+#       timeout: 30000
+#       allowedUpdates: ["message", "edited_message", "callback_query"]
+#       dropPendingUpdates: false
+#     polling:
+#       enabled: true
+#       interval: 1000                    # 轮询间隔（毫秒）
+#       limit: 100                        # 每次获取的更新数量
+#       timeout: 60                       # 长轮询超时时间（秒）
+#     features:
+#       enableMarkdown: true
+#       enableHTML: true
+#       enableInlineKeyboard: true
+#       enableFileUpload: true
+#       maxFileSize: 52428800             # 50MB
+#       enableMessageEditing: true
+#       enableMessageDeletion: true
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: client
+#       client:
+#         baseUrl: "https://api.telegram.org"
+#         timeout: 30000
+#   protocol:
+#     type: telegram
+#     config:
+#       version: bot_api
+#       features:
+#         parseMode: "Markdown"           # Markdown, HTML, 或 null
+#         disableWebPagePreview: false
+#         disableNotification: false
+
+# ==================== Telegram Bot API - Webhook ====================
+# telegram-bot-webhook:
+#   type: telegram
+#   enabled: true
+#   telegram:
+#     mode: webhook
+#     botApi:
+#       token: "your_bot_token"
+#       apiUrl: "https://api.telegram.org"
+#       timeout: 30000
+#     webhook:
+#       url: "https://your-domain.com/telegram/webhook"
+#       secretToken: "your_secret_token"  # 可选但推荐
+#       maxConnections: 40                # 最大并发连接数
+#       allowedUpdates: ["message", "edited_message", "callback_query"]
+#       dropPendingUpdates: true
+#       # certificate: "/path/to/cert.pem"  # 自签名证书（可选）
+#     features:
+#       enableMarkdown: true
+#       enableHTML: true
+#       enableInlineKeyboard: true
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: server
+#       server:
+#         host: "0.0.0.0"
+#         port: 443                       # Telegram 只支持 443, 80, 88, 8443
+#         https:
+#           enabled: true
+#           cert: "/path/to/cert.pem"
+#           key: "/path/to/key.pem"
+#       webhook:
+#         enabled: true
+#         path: "/telegram/webhook"
+#         verifySignature: true
+#   protocol:
+#     type: telegram
+#     config:
+#       version: bot_api
+
+# ==================== Telegram UserBot (MTProto) ====================
+# telegram-userbot:
+#   type: telegram
+#   enabled: true
+#   telegram:
+#     mode: user_bot
+#     userBot:
+#       apiId: 12345                      # 从 my.telegram.org 获取
+#       apiHash: "your_api_hash"
+#       sessionString: "your_session"     # 可选：已有的会话字符串
+#       phoneNumber: "+1234567890"        # 首次登录需要
+#       password: "your_2fa_password"     # 如果启用了两步验证
+#       useIPv6: false
+#       deviceModel: "Bot Framework"
+#       systemVersion: "Linux"
+#       appVersion: "1.0.0"
+#       langCode: "en"
+#     features:
+#       enableMarkdown: true
+#       enableHTML: true
+#   transport:
+#     type: websocket
+#     config:
+#       type: websocket
+#       mode: client
+#       client:
+#         baseUrl: "wss://your-mtproto-server"
+#       websocket:
+#         pingInterval: 30000
+#   protocol:
+#     type: telegram
+#     config:
+#       version: mtproto
+
+# ==================== 本地 Bot API 服务器 ====================
+# telegram-local-api:
+#   type: telegram
+#   enabled: true
+#   telegram:
+#     mode: bot_api
+#     botApi:
+#       token: "your_bot_token"
+#       apiUrl: "http://localhost:8081"   # 本地 Bot API 服务器
+#       timeout: 30000
+#     polling:
+#       enabled: true
+#       interval: 1000
+#     features:
+#       maxFileSize: 2147483648           # 2GB（本地 API 支持更大文件）
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: client
+#       client:
+#         baseUrl: "http://localhost:8081"
+#   protocol:
+#     type: telegram
+
+# ==================== 代理配置 ====================
+# telegram-with-proxy:
+#   type: telegram
+#   enabled: true
+#   telegram:
+#     mode: bot_api
+#     botApi:
+#       token: "your_bot_token"
+#     polling:
+#       enabled: true
+#   transport:
+#     type: http
+#     config:
+#       type: http
+#       mode: client
+#       client:
+#         baseUrl: "https://api.telegram.org"
+#         proxy:
+#           host: "127.0.0.1"
+#           port: 7890
+#           # auth:                         # 代理认证（可选）
+#           #   username: "proxy_user"
+#           #   password: "proxy_pass"
+#   protocol:
+#     type: telegram
+

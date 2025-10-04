@@ -1,0 +1,79 @@
+# 框架配置文件示例
+# 自动加载模式 - 无需配置 enabled 字段
+
+# ==================== 框架核心配置 ====================
+framework:
+  name: "Rebot Framework"
+  version: "2.0.0"
+  debug: true
+  logLevel: "info"
+
+# ==================== 数据库配置 ====================
+database:
+  # SQLite 配置
+  sqlite:
+    path: "./data/database.db"
+  
+  # Redis 配置（可选）
+  redis:
+    host: "localhost"
+    port: 6379
+    # password: "your_password"
+    db: 0
+
+# ==================== 日志配置 ====================
+logger:
+  level: "info"         # trace, debug, info, warn, error, fatal
+  format: "simple"      # simple, json
+  console: true
+  file: true
+  filePath: "./data/logs/app.log"
+  rotation:
+    enabled: true
+    maxSize: 10485760   # 10MB
+    maxFiles: 5
+    compressOld: true
+
+# ==================== 安全配置 ====================
+security:
+  enablePermissions: true
+  defaultRole: "user"
+  sessionTimeout: 86400000  # 24小时（毫秒）
+
+# ==================== 性能配置 ====================
+performance:
+  workerPool:
+    minWorkers: 2
+    maxWorkers: 4
+    idleTimeout: 60000
+    taskTimeout: 30000
+    queueSize: 100
+  
+  messageQueue:
+    maxSize: 1000
+    timeout: 5000
+
+# ==================== 组件监控配置 ====================
+monitor:
+  checkInterval: 30000          # 健康检查间隔（毫秒）
+  activityTimeout: 300000       # 活动超时（5分钟）
+  maxErrorCount: 5              # 最大错误数
+  maxRecoveryAttempts: 3        # 最大恢复尝试次数
+  autoRecover: true             # 是否自动恢复
+  recoveryDelay: 5000           # 恢复延迟（毫秒）
+adapters:
+  global:
+    autoReconnect: true
+    reconnectInterval: 5000
+    maxReconnectAttempts: 3
+    heartbeatInterval: 60000    # 1分钟
+    timeout: 10000
+
+plugins:
+  global:
+
+other:
+  # 其他自定义配置
+  dataPath: "./data"
+  tempPath: "./temp"
+
